@@ -1,0 +1,10 @@
+.env
+node_modules/
+.DS_Store
+.idea/
+dist/
+coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
