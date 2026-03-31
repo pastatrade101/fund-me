@@ -31,6 +31,16 @@ const getEventDetail = asyncHandler(async (req, res) => {
     res.json({ data: result });
 });
 
+const getEventFinancialSummary = asyncHandler(async (req, res) => {
+    const result = await eventService.getEventFinancialSummary(req.validated.params.id);
+    res.json({ data: result });
+});
+
+const getEventFinance = asyncHandler(async (req, res) => {
+    const result = await eventService.getEventFinance(req.validated.params.id);
+    res.json({ data: result });
+});
+
 const getEventContributions = asyncHandler(async (req, res) => {
     const result = await eventService.getEventContributions(req.validated.params.id);
     res.json({ data: result });
@@ -48,6 +58,8 @@ module.exports = {
     updateEvent,
     deleteEvent,
     getEventDetail,
+    getEventFinance,
+    getEventFinancialSummary,
     getEventContributions,
     closeEvent
 };

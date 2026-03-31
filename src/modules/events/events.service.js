@@ -10,6 +10,11 @@ function isMissingTargetAmountColumn(error) {
     );
 }
 
+function toAmount(value) {
+    const amount = Number(value);
+    return Number.isFinite(amount) ? amount : 0;
+}
+
 function applyCustomRuleFilters(builder, customRuleJson) {
     const rule = customRuleJson || {};
     let query = builder;
@@ -484,6 +489,43 @@ async function getEventDetail(eventId, actor) {
     };
 }
 
+async function buildEventFinanceSummary(eventId) {
+    await resolveEventById(eventId);
+
+    const { data, error } = await adminClient
+        .from("contribution_payment_orders")
+        .select("contribution_id, gross_amount, platform_fee, gateway_fee, posted_amount, status")
+        .eq("event_id", eventId);
+
+    if (error) {
+        throw new AppError(500, "EVENT_FINANCIAL_SUMMARY_FETCH_FAILED", "Unable to load event financial summary.", error);
+    }
+
+    const settledOrders = (data || []).filter((row) => row.status === "posted" || toAmount(row.posted_amount) > 0);
+    const contributorIds = new Set(
+        settledOrders
+            .filter((row) => row.contribution_id)
+            .map((row) => row.contribution_id)
+    );
+
+    return {
+        event_id: eventId,
+        total_contributions: settledOrders.reduce((sum, row) => sum + toAmount(row.posted_amount), 0),
+        platform_fees: settledOrders.reduce((sum, row) => sum + toAmount(row.platform_fee), 0),
+        gateway_fees: settledOrders.reduce((sum, row) => sum + toAmount(row.gateway_fee), 0),
+        net_event_balance: settledOrders.reduce((sum, row) => sum + toAmount(row.posted_amount), 0),
+        contributors_count: contributorIds.size
+    };
+}
+
+async function getEventFinance(eventId) {
+    return buildEventFinanceSummary(eventId);
+}
+
+async function getEventFinancialSummary(eventId) {
+    return buildEventFinanceSummary(eventId);
+}
+
 async function getEventContributions(eventId) {
     const { data, error } = await adminClient
         .from("contributions")
@@ -613,6 +655,8 @@ module.exports = {
     createEvent,
     updateEvent,
     getEventDetail,
+    getEventFinance,
+    getEventFinancialSummary,
     getEventContributions,
     deleteEvent,
     closeEvent

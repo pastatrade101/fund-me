@@ -4,6 +4,10 @@ const { adminClient } = require("../../config/supabase");
 const env = require("../../config/env");
 const { recordAuditLog } = require("../../services/audit.service");
 const {
+    calculateContributionPaymentAmounts,
+    getActivePaymentFeeSettings
+} = require("../../services/platform-fee.service");
+const {
     normalizePhoneForSnippe,
     createPaymentIntent,
     getPaymentStatus,
@@ -25,6 +29,10 @@ function toAmount(value) {
 function buildOrderResponse(order, contribution) {
     const expectedAmount = toAmount(contribution?.expected_amount);
     const amountPaid = toAmount(contribution?.amount_paid);
+    const grossAmount = toAmount(order.gross_amount || order.amount);
+    const platformFee = toAmount(order.platform_fee);
+    const gatewayFee = toAmount(order.gateway_fee);
+    const netAmount = toAmount(order.net_amount || order.amount);
 
     return {
         order_id: order.id,
@@ -32,7 +40,13 @@ function buildOrderResponse(order, contribution) {
         event_id: order.event_id,
         member_id: order.member_id,
         status: order.status,
-        amount: toAmount(order.amount),
+        amount: grossAmount,
+        contribution_amount: netAmount,
+        platform_fee: platformFee,
+        gateway_fee: gatewayFee,
+        gross_amount: grossAmount,
+        net_amount: netAmount,
+        total_to_pay: grossAmount,
         posted_amount: toAmount(order.posted_amount),
         currency: order.currency,
         payment_method: order.payment_method,
@@ -170,7 +184,8 @@ async function resolveOrderAccess(orderId, actor) {
 async function postContributionPaymentOrder(order, source) {
     const { contribution, event } = await resolveContributionWithEvent(order.contribution_id);
     const outstandingAmount = Math.max(toAmount(contribution.expected_amount) - toAmount(contribution.amount_paid), 0);
-    const amountToPost = Math.min(toAmount(order.amount), outstandingAmount);
+    const netAmount = toAmount(order.net_amount || order.amount);
+    const amountToPost = Math.min(netAmount, outstandingAmount);
 
     if (amountToPost > 0) {
         await applyPayment(
@@ -190,7 +205,7 @@ async function postContributionPaymentOrder(order, source) {
         status: "posted",
         posted_at: new Date().toISOString(),
         posted_amount: amountToPost,
-        error_message: amountToPost < toAmount(order.amount)
+        error_message: amountToPost < netAmount
             ? "Gateway payment was received after the contribution balance changed. Only the outstanding balance was posted."
             : null
     });
@@ -204,7 +219,10 @@ async function postContributionPaymentOrder(order, source) {
             source,
             contribution_id: order.contribution_id,
             provider_ref: order.provider_ref,
-            amount: order.amount,
+            gross_amount: toAmount(order.gross_amount || order.amount),
+            net_amount: netAmount,
+            platform_fee: toAmount(order.platform_fee),
+            gateway_fee: toAmount(order.gateway_fee),
             posted_amount: amountToPost
         }
     });
@@ -356,6 +374,13 @@ async function initiateContributionPayment(payload, actor) {
         throw new AppError(400, "PHONE_INVALID", "A valid Tanzania mobile number is required to start mobile money payment.");
     }
 
+    const feeSettings = await getActivePaymentFeeSettings();
+    const feeBreakdown = calculateContributionPaymentAmounts(outstandingAmount, feeSettings);
+
+    if (!feeBreakdown.minimum_amount_met) {
+        throw new AppError(400, "CONTRIBUTION_BELOW_MINIMUM", feeBreakdown.minimum_amount_message);
+    }
+
     const externalId = `fundme_contrib_${crypto.randomUUID()}`;
     const { data: order, error: orderError } = await adminClient
         .from("contribution_payment_orders")
@@ -363,7 +388,11 @@ async function initiateContributionPayment(payload, actor) {
             contribution_id: contribution.id,
             member_id: contribution.member_id,
             event_id: contribution.event_id,
-            amount: outstandingAmount,
+            amount: feeBreakdown.gross_amount,
+            gross_amount: feeBreakdown.gross_amount,
+            platform_fee: feeBreakdown.platform_fee,
+            gateway_fee: feeBreakdown.gateway_fee,
+            net_amount: feeBreakdown.net_amount,
             currency: env.snippeCurrency,
             payment_method: "mobile_money",
             gateway: "snippe",
@@ -380,8 +409,21 @@ async function initiateContributionPayment(payload, actor) {
     }
 
     try {
+        await recordAuditLog({
+            userId: actor.id,
+            action: "platform_fee_applied",
+            entity: "contribution_payment_orders",
+            entityId: order.id,
+            metadata: {
+                contribution_id: contribution.id,
+                fee: feeBreakdown.platform_fee,
+                gateway_fee: feeBreakdown.gateway_fee,
+                gross_amount: feeBreakdown.gross_amount
+            }
+        });
+
         const intent = await createPaymentIntent({
-            amount: outstandingAmount,
+            amount: feeBreakdown.gross_amount,
             currency: env.snippeCurrency,
             externalId,
             accountNumber: phone,
@@ -395,7 +437,11 @@ async function initiateContributionPayment(payload, actor) {
                 event_id: contribution.event_id,
                 member_id: contribution.member_id,
                 purpose: "contribution_payment",
-                source: "fund_me_member_portal"
+                source: "fund_me_member_portal",
+                contribution_amount: feeBreakdown.contribution_amount,
+                platform_fee: feeBreakdown.platform_fee,
+                gateway_fee: feeBreakdown.gateway_fee,
+                gross_amount: feeBreakdown.gross_amount
             },
             idempotencyKey: order.id
         });
@@ -416,7 +462,10 @@ async function initiateContributionPayment(payload, actor) {
                 event_id: contribution.event_id,
                 contribution_id: contribution.id,
                 gateway_reference: updatedOrder.provider_ref,
-                amount: outstandingAmount
+                contribution_amount: feeBreakdown.contribution_amount,
+                platform_fee: feeBreakdown.platform_fee,
+                gateway_fee: feeBreakdown.gateway_fee,
+                gross_amount: feeBreakdown.gross_amount
             }
         });
 

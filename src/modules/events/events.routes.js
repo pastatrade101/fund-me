@@ -15,6 +15,8 @@ router.post("/preview", authorize("fund_manager"), validate({ body: previewEvent
 router.post("/", authorize("fund_manager"), validate({ body: createEventSchema }), eventController.createEvent);
 router.patch("/:id", authorize("fund_manager"), validate({ params: eventIdParamSchema, body: updateEventSchema }), eventController.updateEvent);
 router.delete("/:id", authorize("fund_manager"), validate({ params: eventIdParamSchema }), eventController.deleteEvent);
+router.get("/:id/finance", authorize("fund_manager"), validate({ params: eventIdParamSchema }), eventController.getEventFinance);
+router.get("/:id/financial-summary", authorize("fund_manager"), validate({ params: eventIdParamSchema }), eventController.getEventFinancialSummary);
 router.get("/:id", authorize("fund_manager", "member"), validate({ params: eventIdParamSchema }), eventController.getEventDetail);
 router.get("/:id/contributions", authorize("fund_manager"), validate({ params: eventIdParamSchema }), eventController.getEventContributions);
 router.post("/:id/close", authorize("fund_manager"), validate({ params: eventIdParamSchema }), eventController.closeEvent);
