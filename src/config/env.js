@@ -2,7 +2,7 @@ const { z } = require("zod");
 
 const envSchema = z.object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-    HOST: z.string().default("127.0.0.1"),
+    HOST: z.string().default("0.0.0.0"),
     PORT: z.coerce.number().int().positive().default(5001),
     API_PREFIX: z.string().default("/api"),
     BODY_LIMIT: z.string().default("1mb"),
@@ -20,7 +20,8 @@ const envSchema = z.object({
     SNIPPE_INTENT_TTL_SECONDS: z.coerce.number().int().positive().default(600),
     SNIPPE_WEBHOOK_SECRET: z.string().optional(),
     SNIPPE_WEBHOOK_URL: z.string().url().optional(),
-    SNIPPE_SOURCE_LABEL: z.string().default("fund_me")
+    SNIPPE_SOURCE_LABEL: z.string().default("fund_me"),
+    PUPPETEER_EXECUTABLE_PATH: z.string().optional()
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -52,5 +53,6 @@ module.exports = {
     snippeIntentTtlSeconds: env.SNIPPE_INTENT_TTL_SECONDS,
     snippeWebhookSecret: env.SNIPPE_WEBHOOK_SECRET || "",
     snippeWebhookUrl: env.SNIPPE_WEBHOOK_URL || "",
-    snippeSourceLabel: env.SNIPPE_SOURCE_LABEL
+    snippeSourceLabel: env.SNIPPE_SOURCE_LABEL,
+    puppeteerExecutablePath: env.PUPPETEER_EXECUTABLE_PATH || ""
 };

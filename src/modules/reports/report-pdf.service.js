@@ -1,5 +1,7 @@
 const puppeteer = require("puppeteer");
 
+const env = require("../../config/env");
+
 function escapeHtml(value) {
     return String(value ?? "")
         .replace(/&/g, "&amp;")
@@ -295,6 +297,7 @@ function buildReportHtml(payload) {
 async function generateReportPdfBuffer(payload) {
     const browser = await puppeteer.launch({
         headless: true,
+        executablePath: env.puppeteerExecutablePath || undefined,
         args: ["--no-sandbox", "--disable-setuid-sandbox"]
     });
 
