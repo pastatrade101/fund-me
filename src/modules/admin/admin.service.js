@@ -8,6 +8,13 @@ const {
 const AppError = require("../../utils/app-error");
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
+const GOVERNANCE_OVERVIEW_TTL_MS = 15 * 1000;
+
+const governanceOverviewCache = {
+    data: null,
+    expiresAt: 0,
+    inFlight: null
+};
 
 function toAmount(value) {
     const amount = Number(value);
@@ -293,7 +300,13 @@ function buildTrendSeries(contributions, paymentOrders, now) {
     return buckets;
 }
 
-async function getGovernanceOverview() {
+function clearGovernanceOverviewCache() {
+    governanceOverviewCache.data = null;
+    governanceOverviewCache.expiresAt = 0;
+    governanceOverviewCache.inFlight = null;
+}
+
+async function loadGovernanceOverview() {
     const now = new Date();
     const lastHour = new Date(now.getTime() - (60 * 60 * 1000));
     const last24Hours = new Date(now.getTime() - DAY_IN_MS);
@@ -304,9 +317,18 @@ async function getGovernanceOverview() {
     const todayStart = startOfUtcDay(now);
     const previous7DayAverageWindowStart = new Date(now.getTime() - (8 * DAY_IN_MS));
 
-    const dbProbeStartedAt = performance.now();
+    const databaseProbeStartedAt = performance.now();
+    const databaseProbePromise = adminClient
+        .from("staff_profiles")
+        .select("id")
+        .limit(1)
+        .then((result) => ({
+            ...result,
+            durationMs: Math.round(performance.now() - databaseProbeStartedAt)
+        }));
+
     const [
-        { error: databaseProbeError },
+        { error: databaseProbeError, durationMs: databaseLatencyMs = 0 },
         { data: staffProfiles, error: staffError },
         { data: members, error: membersError },
         { data: contributions, error: contributionsError },
@@ -319,11 +341,11 @@ async function getGovernanceOverview() {
         { count: refundRequestsPrevious30Days, error: refundPrevious30Error },
         { count: refundRequestsToday, error: refundTodayError }
     ] = await Promise.all([
-        adminClient.from("staff_profiles").select("id", { count: "exact", head: true }),
+        databaseProbePromise,
         adminClient.from("staff_profiles").select("id, role, status, created_at"),
         adminClient.from("members").select("id, created_at"),
         adminClient.from("contributions").select("id, amount_paid, status, created_at, paid_at"),
-        adminClient.from("contribution_payment_orders").select("id, status, gross_amount, posted_amount, platform_fee, created_at, initiated_at, paid_at, posted_at, failed_at, expired_at, error_message"),
+        adminClient.from("contribution_payment_orders").select("id, status, gross_amount, posted_amount, platform_fee, created_at, initiated_at, paid_at, posted_at, failed_at, expired_at"),
         adminClient.from("audit_logs").select("id, action, entity, entity_id, metadata, timestamp").order("timestamp", { ascending: false }).limit(12),
         adminClient.from("audit_logs").select("*", { count: "exact", head: true }).gte("timestamp", last7Days.toISOString()),
         adminClient.from("audit_logs").select("*", { count: "exact", head: true }).gte("timestamp", previous7Days.toISOString()).lt("timestamp", last7Days.toISOString()),
@@ -332,7 +354,6 @@ async function getGovernanceOverview() {
         adminClient.from("audit_logs").select("*", { count: "exact", head: true }).or("action.ilike.%refund%,entity.ilike.%refund%").gte("timestamp", previous30Days.toISOString()).lt("timestamp", last30Days.toISOString()),
         adminClient.from("audit_logs").select("*", { count: "exact", head: true }).or("action.ilike.%refund%,entity.ilike.%refund%").gte("timestamp", todayStart.toISOString())
     ]);
-    const databaseLatencyMs = Math.round(performance.now() - dbProbeStartedAt);
 
     if (databaseProbeError || staffError || membersError || contributionsError || paymentOrdersError || recentAuditLogsError || auditLast7Error || auditPrevious7Error || activeActorsLast7Error || refundLast30Error || refundPrevious30Error || refundTodayError) {
         throw new AppError(500, "ADMIN_GOVERNANCE_OVERVIEW_FAILED", "Unable to load governance overview.", {
@@ -465,7 +486,7 @@ async function getGovernanceOverview() {
             label: "Database Latency",
             value: `${databaseLatencyMs}ms`,
             status: databaseHealthStatus,
-            detail: "Supabase round-trip latency measured during the current governance refresh."
+            detail: "Supabase probe latency measured with a lightweight round-trip during the current governance refresh."
         },
         {
             key: "queue",
@@ -649,6 +670,32 @@ async function getGovernanceOverview() {
     };
 }
 
+async function getGovernanceOverview() {
+    if (governanceOverviewCache.data && governanceOverviewCache.expiresAt > Date.now()) {
+        return governanceOverviewCache.data;
+    }
+
+    if (governanceOverviewCache.inFlight) {
+        return governanceOverviewCache.inFlight;
+    }
+
+    governanceOverviewCache.inFlight = loadGovernanceOverview()
+        .then((overview) => {
+            governanceOverviewCache.data = overview;
+            governanceOverviewCache.expiresAt = Date.now() + GOVERNANCE_OVERVIEW_TTL_MS;
+            return overview;
+        })
+        .catch((error) => {
+            clearGovernanceOverviewCache();
+            throw error;
+        })
+        .finally(() => {
+            governanceOverviewCache.inFlight = null;
+        });
+
+    return governanceOverviewCache.inFlight;
+}
+
 async function getPlatformFeeSettings() {
     return getActivePaymentFeeSettings({ required: false });
 }
@@ -702,6 +749,8 @@ async function savePlatformFeeSettings(payload, actor) {
             minimum_contribution_amount: normalizedSettings.minimum_contribution_amount
         }
     });
+
+    clearGovernanceOverviewCache();
 
     return normalizedSettings;
 }
