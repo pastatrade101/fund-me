@@ -10,7 +10,7 @@ const router = express.Router();
 
 router.use(auth);
 
-router.get("/dashboard", authorize("fund_manager"), reportController.dashboardSummary);
+router.get("/dashboard", authorize("admin", "fund_manager"), reportController.dashboardSummary);
 router.get("/event-summary", authorize("admin", "fund_manager"), validate({ query: reportFilterSchema }), reportController.eventSummary);
 router.get("/member-history", authorize("admin", "fund_manager"), validate({ query: reportFilterSchema }), reportController.memberHistory);
 router.get("/outstanding", authorize("admin", "fund_manager"), validate({ query: reportFilterSchema }), reportController.outstanding);

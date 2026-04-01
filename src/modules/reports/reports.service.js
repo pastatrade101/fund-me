@@ -132,11 +132,26 @@ async function fetchContributionReportRows() {
 }
 
 async function getDashboardSummary() {
-    const [{ data: events }, { data: contributions }, { data: members }] = await Promise.all([
+    const [
+        { data: events, error: eventsError },
+        { data: contributions, error: contributionsError },
+        { data: members, error: membersError },
+        { data: paymentOrders, error: paymentOrdersError }
+    ] = await Promise.all([
         adminClient.from("events").select("id, status"),
         adminClient.from("contributions").select("id, expected_amount, amount_paid, status"),
-        adminClient.from("member_contribution_summary").select("member_id, participation_rate")
+        adminClient.from("member_contribution_summary").select("member_id, participation_rate"),
+        adminClient.from("contribution_payment_orders").select("status, platform_fee, posted_amount")
     ]);
+
+    if (eventsError || contributionsError || membersError || paymentOrdersError) {
+        throw new AppError(500, "DASHBOARD_SUMMARY_FAILED", "Unable to load dashboard summary.", {
+            eventsError,
+            contributionsError,
+            membersError,
+            paymentOrdersError
+        });
+    }
 
     const activeEvents = (events || []).filter((row) => row.status === "active" || row.status === "collection").length;
     const totalCollected = (contributions || []).reduce((sum, row) => sum + Number(row.amount_paid || 0), 0);
@@ -149,12 +164,23 @@ async function getDashboardSummary() {
     const participationRate = (members || []).length
         ? (members || []).reduce((sum, row) => sum + Number(row.participation_rate || 0), 0) / members.length
         : 0;
+    const platformRevenueAccrued = (paymentOrders || []).reduce((sum, row) => {
+        const postedAmount = Number(row.posted_amount || 0);
+        const isSettled = row.status === "posted" || postedAmount > 0;
+
+        if (!isSettled) {
+            return sum;
+        }
+
+        return sum + Number(row.platform_fee || 0);
+    }, 0);
 
     return {
         active_events: activeEvents,
         total_collected: totalCollected,
         pending_contributions: pendingContributions,
-        participation_rate: Number(participationRate.toFixed(4))
+        participation_rate: Number(participationRate.toFixed(4)),
+        platform_revenue_accrued: Number(platformRevenueAccrued.toFixed(2))
     };
 }
 
